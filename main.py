@@ -211,5 +211,3 @@ def add_comment(incident_id: int, comment: CommentCreate):
     cur.close()
     conn.close()
     return new_comment
-from fastapi.staticfiles import StaticFiles
-app.mount("/", StaticFiles(directory="/opt/servicedesk/web", html=True), name="web")

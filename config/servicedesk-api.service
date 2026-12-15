@@ -1,0 +1,16 @@
+[Unit]
+Description=Service Desk REST API (FastAPI)
+After=network.target postgresql.service
+Wants=postgresql.service
+
+[Service]
+User=servicedesk
+Group=servicedesk
+WorkingDirectory=/opt/servicedesk
+EnvironmentFile=/opt/servicedesk/.env
+ExecStart=/opt/servicedesk/venv/bin/uvicorn main:app --host 127.0.0.1 --port 5000
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,28 @@
+server {
+    listen 80;
+    server_name 156.35.165.67 _;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    server_name 156.35.165.67 _;
+
+    ssl_certificate /etc/nginx/ssl/servicedesk.crt;
+    ssl_certificate_key /etc/nginx/ssl/servicedesk.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    location / {
+        root /opt/servicedesk/web;
+        index index.html;
+        try_files $uri $uri/ /index.html;
+    }
+
+    location /api/ {
+        proxy_pass http://127.0.0.1:5000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
