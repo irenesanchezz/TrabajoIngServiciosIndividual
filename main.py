@@ -1,14 +1,72 @@
 import os
+import time
 from typing import Optional
-from fastapi import FastAPI, HTTPException, status
+from fastapi import FastAPI, HTTPException, Request, Response, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 import psycopg2
 from psycopg2.extras import RealDictCursor
 from dotenv import load_dotenv
+from prometheus_client import Counter, Gauge, Histogram, generate_latest, CONTENT_TYPE_LATEST
 
 load_dotenv("/opt/servicedesk/.env")
 
 app = FastAPI(title="Service Desk API", version="1.0.0")
+
+# --- Métricas de Prometheus ---
+REQUEST_COUNT = Counter(
+    "servicedesk_http_requests_total",
+    "Total de peticiones HTTP recibidas por la API",
+    ["method", "endpoint", "status"],
+)
+ERROR_COUNT = Counter(
+    "servicedesk_http_errors_total",
+    "Total de peticiones HTTP con error (4xx y 5xx)",
+    ["method", "endpoint", "status"],
+)
+REQUEST_LATENCY = Histogram(
+    "servicedesk_http_request_duration_seconds",
+    "Tiempo de respuesta de las peticiones HTTP en segundos",
+    ["method", "endpoint"],
+)
+APP_UP = Gauge(
+    "servicedesk_app_up",
+    "Estado de la aplicación (1 = activa)",
+)
+DB_UP = Gauge(
+    "servicedesk_db_up",
+    "Estado de la base de datos (1 = disponible, 0 = error)",
+)
+APP_UP.set(1)
+
+
+@app.middleware("http")
+async def record_metrics(request: Request, call_next):
+    # No contamos las comprobaciones internas de /metrics ni /health
+    if request.url.path in ("/metrics", "/health"):
+        return await call_next(request)
+
+    start_time = time.perf_counter()
+    status_code = 500
+    try:
+        response = await call_next(request)
+        status_code = response.status_code
+        return response
+    except Exception:
+        status_code = 500
+        raise
+    finally:
+        duration = time.perf_counter() - start_time
+        route = request.scope.get("route")
+        path = route.path if route else "no_encontrada"
+        method = request.method
+        code = str(status_code)
+
+        REQUEST_COUNT.labels(method=method, endpoint=path, status=code).inc()
+        REQUEST_LATENCY.labels(method=method, endpoint=path).observe(duration)
+        if status_code >= 400:
+            ERROR_COUNT.labels(method=method, endpoint=path, status=code).inc()
+
 
 def get_db_connection():
     return psycopg2.connect(
@@ -19,6 +77,29 @@ def get_db_connection():
         password=os.getenv("DB_PASSWORD", "ServiceDesk2026"),
         cursor_factory=RealDictCursor
     )
+
+
+def check_db():
+    conn = None
+    try:
+        conn = psycopg2.connect(
+            host=os.getenv("DB_HOST", "127.0.0.1"),
+            port=os.getenv("DB_PORT", "5432"),
+            dbname=os.getenv("DB_NAME", "servicedesk"),
+            user=os.getenv("DB_USER", "servicedesk_user"),
+            password=os.getenv("DB_PASSWORD", "ServiceDesk2026"),
+            connect_timeout=2,
+        )
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1;")
+            cur.fetchone()
+        return True
+    except Exception:
+        return False
+    finally:
+        if conn is not None:
+            conn.close()
+
 
 # --- Modelos de datos ---
 class UserCreate(BaseModel):
@@ -40,6 +121,24 @@ class IncidentUpdate(BaseModel):
 class CommentCreate(BaseModel):
     user_id: int
     comment: str
+
+# --- Endpoint de métricas (Prometheus) ---
+@app.get("/metrics")
+def metrics():
+    DB_UP.set(1 if check_db() else 0)
+    return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
+
+# --- Endpoint de salud (Health Check) ---
+@app.get("/health")
+def health():
+    db_ok = check_db()
+    DB_UP.set(1 if db_ok else 0)
+    if db_ok:
+        return {"status": "ok", "database": "ok"}
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        content={"status": "error", "database": "error"},
+    )
 
 # --- Endpoints de Usuarios ---
 @app.get("/api/users")
